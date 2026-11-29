@@ -1,6 +1,7 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { AppController } from './app.controller.js';
 import { AppService } from './app.service.js';
+import { PG_POOL, REDIS_CLIENT } from './database/database.constants.js';
 
 describe('AppController', () => {
   let appController: AppController;
@@ -8,7 +9,17 @@ describe('AppController', () => {
   beforeEach(async () => {
     const app: TestingModule = await Test.createTestingModule({
       controllers: [AppController],
-      providers: [AppService],
+      providers: [
+        AppService,
+        {
+          provide: PG_POOL,
+          useValue: {}
+        },
+        {
+          provide: REDIS_CLIENT,
+          useValue: {}
+        }
+      ]
     }).compile();
 
     appController = app.get<AppController>(AppController);
