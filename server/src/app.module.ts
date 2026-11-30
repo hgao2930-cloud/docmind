@@ -4,6 +4,7 @@ import { AppService } from './app.service.js';
 import { ConfigModule } from '@nestjs/config';
 import { DatabaseModule } from './database/database.module.js';
 import { HealthModule } from './health/health.module.js';
+import { AiModule } from './ai/ai.module.js';
 
 @Module({
   imports: [ConfigModule.forRoot({
@@ -18,7 +19,7 @@ import { HealthModule } from './health/health.module.js';
       }
       return config
     }
-  }),DatabaseModule,HealthModule],
+  }),DatabaseModule,HealthModule,AiModule],
   controllers: [AppController],
   providers: [AppService],
 })
