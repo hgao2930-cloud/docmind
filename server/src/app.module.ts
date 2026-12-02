@@ -5,6 +5,8 @@ import { ConfigModule } from '@nestjs/config';
 import { DatabaseModule } from './database/database.module.js';
 import { HealthModule } from './health/health.module.js';
 import { AiModule } from './ai/ai.module.js';
+import { createBullRootModule } from './queue/bull-config.util.js';
+import { DocumentsModule } from './documents/documents.module.js';
 
 @Module({
   imports: [ConfigModule.forRoot({
@@ -19,7 +21,7 @@ import { AiModule } from './ai/ai.module.js';
       }
       return config
     }
-  }),DatabaseModule,HealthModule,AiModule],
+  }),DatabaseModule,createBullRootModule(),HealthModule,AiModule,DocumentsModule],
   controllers: [AppController],
   providers: [AppService],
 })
