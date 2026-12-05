@@ -43,11 +43,13 @@ export class ChatRateLimitGuard implements CanActivate {
       );
     }
 
+    // 日配额在此仅做只读预检（不扣减），避免非法 400/404 请求或命中缓存时白扣用户每日次数；
+    // 真实扣减放在 ChatService 未命中缓存、即将调用大模型前执行。
     let quotaResult;
     try {
-      quotaResult = await this.chatQuotaService.consumeDailyQuota(ip);
+      quotaResult = await this.chatQuotaService.checkDailyQuotaAvailable(ip);
     } catch (err) {
-      this.logger.error('Redis 每日配额检查失败', err);
+      this.logger.error('Redis 每日配额预检失败', err);
       throw new ServiceUnavailableException('配额服务暂时不可用，请稍后重试');
     }
 

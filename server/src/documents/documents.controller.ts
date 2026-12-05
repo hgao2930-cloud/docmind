@@ -25,7 +25,7 @@ export class DocumentsController {
   @Post()
   @HttpCode(HttpStatus.ACCEPTED)
   @UseInterceptors(
-    FileInterceptor('file', { limits: { fileSize: 20 * 1024 * 1024 } }),
+    FileInterceptor('file', { limits: { fileSize: 12 * 1024 * 1024 } }),
   )
   async upload(@UploadedFile() file: Express.Multer.File | undefined) {
     return await this.documentsService.uploadDocument(file);

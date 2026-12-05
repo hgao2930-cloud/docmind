@@ -21,8 +21,9 @@ COPY package.json package-lock.json ./
 RUN npm ci --omit=dev && npm cache clean --force
 
 COPY --from=builder /app/dist ./dist
-RUN mkdir -p /app/uploads
+RUN mkdir -p /app/uploads && chown -R node:node /app
 
+USER node
 EXPOSE 3001
 
 CMD ["node", "dist/main.js"]

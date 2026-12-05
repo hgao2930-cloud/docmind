@@ -65,16 +65,16 @@ const SUGGESTED_QUESTIONS = [
 
 const inputText = ref('');
 const messageListRef = ref<HTMLElement | null>(null);
-const expandedSourceMsgIds = ref<Set<number>>(new Set());
+const expandedSourceKeys = ref<Set<string>>(new Set());
 
-function toggleSources(messageId: number): void {
-  const next = new Set(expandedSourceMsgIds.value);
-  if (next.has(messageId)) {
-    next.delete(messageId);
+function toggleSources(localKey: string): void {
+  const next = new Set(expandedSourceKeys.value);
+  if (next.has(localKey)) {
+    next.delete(localKey);
   } else {
-    next.add(messageId);
+    next.add(localKey);
   }
-  expandedSourceMsgIds.value = next;
+  expandedSourceKeys.value = next;
 }
 
 function submitQuestion(): void {
@@ -100,20 +100,36 @@ function useSuggested(question: string): void {
   emit('send', question);
 }
 
-async function scrollToBottom(): Promise<void> {
-  await nextTick();
+function isNearBottom(el: HTMLElement): boolean {
+  return el.scrollHeight - el.scrollTop - el.clientHeight < 90;
+}
+
+async function scrollToBottom(force = false): Promise<void> {
   const el = messageListRef.value;
-  if (!el) {
+  const shouldScroll = force || (el ? isNearBottom(el) : true);
+  if (!shouldScroll) {
     return;
   }
-  el.scrollTop = el.scrollHeight;
+  await nextTick();
+  if (messageListRef.value) {
+    messageListRef.value.scrollTop = messageListRef.value.scrollHeight;
+  }
 }
 
 watch(
-  () =>
-    props.messages.map((m) => `${m.id}:${m.content.length}:${m.sources.length}`).join('|'),
+  () => props.messages.length,
   () => {
-    void scrollToBottom();
+    void scrollToBottom(true);
+  },
+);
+
+watch(
+  () =>
+    props.messages
+      .map((m) => `${m.localKey}:${m.content.length}:${m.sources.length}`)
+      .join('|'),
+  () => {
+    void scrollToBottom(false);
   },
 );
 </script>
@@ -224,7 +240,7 @@ watch(
         </div>
         <article
           v-for="msg in messages"
-          :key="msg.id"
+          :key="msg.localKey"
           class="msg-row"
           :class="`role-${msg.role}`"
         >
@@ -264,23 +280,27 @@ watch(
                 <button
                   type="button"
                   class="sources-toggle"
-                  @click="toggleSources(msg.id)"
+                  @click="toggleSources(msg.localKey)"
                 >
                   <span>
                     参考来源（{{ msg.sources.length }} 条原文引用）
                   </span>
                   <span class="toggle-arrow">
-                    {{ expandedSourceMsgIds.has(msg.id) ? '收起 ▲' : '展开 ▼' }}
+                    {{
+                      expandedSourceKeys.has(msg.localKey)
+                        ? '收起 ▲'
+                        : '展开 ▼'
+                    }}
                   </span>
                 </button>
 
                 <div
-                  v-if="expandedSourceMsgIds.has(msg.id)"
+                  v-if="expandedSourceKeys.has(msg.localKey)"
                   class="sources-list"
                 >
                   <div
                     v-for="src in msg.sources"
-                    :key="`${msg.id}-${src.index}`"
+                    :key="`${msg.localKey}-${src.index}`"
                     class="source-item"
                   >
                     <div class="source-header">

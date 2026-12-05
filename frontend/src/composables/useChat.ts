@@ -11,6 +11,8 @@ import {
 } from '@/api/chat';
 
 export interface ChatUiMessage extends MessageRecord {
+  /** 稳定的前端渲染与折叠状态键，避免流结束回填服务端 messageId 时引起引用卡突然收起 */
+  localKey: string;
   cached?: boolean;
   streaming?: boolean;
   stopped?: boolean;
@@ -131,7 +133,10 @@ export function useChat() {
       }
       // 再次确认期间没有新启动流，避免覆盖实时消息
       if (!activeStreams.value[conversationId]) {
-        messagesByKey.value[conversationId] = history;
+        messagesByKey.value[conversationId] = history.map((msg) => ({
+          ...msg,
+          localKey: `db_${msg.id}`,
+        }));
       }
     } catch (err) {
       if (token !== loadMessagesToken) {
@@ -194,8 +199,12 @@ export function useChat() {
     const list = messagesByKey.value[streamKey] ?? [];
     messagesByKey.value[streamKey] = list;
 
+    const userTempId = tempIdSeed--;
+    const assistantTempId = tempIdSeed--;
+
     const userMsg: ChatUiMessage = {
-      id: tempIdSeed--,
+      id: userTempId,
+      localKey: `local_${Date.now()}_${Math.abs(userTempId)}`,
       conversationId: activeConversationId.value ?? '',
       role: 'user',
       content: question,
@@ -204,7 +213,8 @@ export function useChat() {
     };
 
     const assistantMsg: ChatUiMessage = {
-      id: tempIdSeed--,
+      id: assistantTempId,
+      localKey: `local_${Date.now()}_${Math.abs(assistantTempId)}`,
       conversationId: activeConversationId.value ?? '',
       role: 'assistant',
       content: '',

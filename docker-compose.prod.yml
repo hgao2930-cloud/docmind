@@ -93,12 +93,35 @@ services:
       MAX_FILE_SIZE_MB: ${MAX_FILE_SIZE_MB:-10}
       LLM_BASE_URL: ${LLM_BASE_URL}
       LLM_API_KEY: ${LLM_API_KEY}
+      CHAT_MODEL: ${CHAT_MODEL:-deepseek-ai/DeepSeek-V3}
       EMBEDDING_BASE_URL: ${EMBEDDING_BASE_URL:-}
       EMBEDDING_API_KEY: ${EMBEDDING_API_KEY:-}
       EMBEDDING_MODEL: ${EMBEDDING_MODEL:-BAAI/bge-m3}
       EMBEDDING_DIMENSIONS: ${EMBEDDING_DIMENSIONS:-1024}
     volumes:
       - docmind_prod_uploads:/app/uploads
+
+  seed:
+    image: docmind-server:latest
+    container_name: docmind-prod-seed
+    restart: "no"
+    command: ["node", "dist/seed.js"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      worker:
+        condition: service_started
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgresql://${POSTGRES_USER:-docmind}:${POSTGRES_PASSWORD:-docmind_prod_pass}@postgres:5432/${POSTGRES_DB:-docmind}
+      REDIS_URL: redis://redis:6379
+      UPLOAD_DIR: /app/uploads
+      PRESET_DOCS_DIR: /app/docs
+    volumes:
+      - docmind_prod_uploads:/app/uploads
+      - ./docs:/app/docs:ro
 
   web:
     image: docmind-web:latest

@@ -83,8 +83,39 @@ async function parseErrorResponse(res: Response): Promise<string> {
   return `请求失败 (${res.status})`;
 }
 
+const SESSION_STORAGE_KEY = 'docmind_session_id';
+
+function getOrCreateClientSessionId(): string {
+  try {
+    const existing = window.localStorage.getItem(SESSION_STORAGE_KEY);
+    if (existing && /^[a-zA-Z0-9_-]{8,64}$/.test(existing)) {
+      return existing;
+    }
+    const generated =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `sess_${Date.now()}_${Math.random().toString(36).slice(2, 12)}`;
+    window.localStorage.setItem(SESSION_STORAGE_KEY, generated);
+    return generated;
+  } catch {
+    return '';
+  }
+}
+
+function buildSessionHeaders(extra?: HeadersInit): Headers {
+  const headers = new Headers(extra);
+  const sessionId = getOrCreateClientSessionId();
+  if (sessionId) {
+    headers.set('X-Session-Id', sessionId);
+  }
+  return headers;
+}
+
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(url, init);
+  const res = await fetch(url, {
+    ...init,
+    headers: buildSessionHeaders(init?.headers),
+  });
   if (!res.ok) {
     throw new ApiError(await parseErrorResponse(res), res.status);
   }
@@ -172,9 +203,9 @@ export async function streamChatRequest(
 ): Promise<void> {
   const res = await fetch('/api/chat/stream', {
     method: 'POST',
-    headers: {
+    headers: buildSessionHeaders({
       'Content-Type': 'application/json',
-    },
+    }),
     body: JSON.stringify(params),
     signal,
   });

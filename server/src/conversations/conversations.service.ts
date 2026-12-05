@@ -2,7 +2,9 @@ import {
   BadRequestException,
   Inject,
   Injectable,
+  Logger,
   NotFoundException,
+  type OnModuleInit,
 } from '@nestjs/common';
 import type { Pool } from 'pg';
 import { PG_POOL } from '../database/database.constants.js';
@@ -37,30 +39,58 @@ export interface AddMessageInput {
 }
 
 @Injectable()
-export class ConversationsService {
+export class ConversationsService implements OnModuleInit {
+  private readonly logger = new Logger(ConversationsService.name);
+
   constructor(@Inject(PG_POOL) private readonly pool: Pool) {}
 
-  async listConversations(): Promise<ConversationRecord[]> {
+  /**
+   * 兼容已有本地数据库卷，启动时幂等补齐 client_id 列与索引
+   */
+  async onModuleInit(): Promise<void> {
+    try {
+      await this.pool.query(
+        `ALTER TABLE conversations
+         ADD COLUMN IF NOT EXISTS client_id VARCHAR(64) NOT NULL DEFAULT ''`,
+      );
+      await this.pool.query(
+        `CREATE INDEX IF NOT EXISTS idx_conversations_client
+         ON conversations (client_id, updated_at DESC)`,
+      );
+    } catch (err) {
+      this.logger.warn(
+        `初始化 conversations.client_id 兼容列失败（若数据库尚未就绪可稍后重启）: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  }
+
+  async listConversations(clientId = ''): Promise<ConversationRecord[]> {
     const result = await this.pool.query<ConversationRecord>(
       `SELECT ${CONVERSATION_SELECT_COLUMNS}
        FROM conversations
+       WHERE client_id = $1
        ORDER BY updated_at DESC, created_at DESC`,
+      [clientId],
     );
     return result.rows;
   }
 
-  async getConversationById(id: string): Promise<ConversationRecord | null> {
+  async getConversationById(
+    id: string,
+    clientId = '',
+  ): Promise<ConversationRecord | null> {
     const result = await this.pool.query<ConversationRecord>(
       `SELECT ${CONVERSATION_SELECT_COLUMNS}
        FROM conversations
-       WHERE id = $1`,
-      [id],
+       WHERE id = $1 AND client_id = $2`,
+      [id, clientId],
     );
     return result.rows[0] ?? null;
   }
 
   async createConversation(
     input?: CreateConversationInput,
+    clientId = '',
   ): Promise<ConversationRecord> {
     const rawTitle = typeof input?.title === 'string' ? input.title.trim() : '';
     const title = rawTitle ? rawTitle.slice(0, 80) : '新对话';
@@ -84,18 +114,21 @@ export class ConversationsService {
     }
 
     const result = await this.pool.query<ConversationRecord>(
-      `INSERT INTO conversations (title, document_id)
-       VALUES ($1, $2)
+      `INSERT INTO conversations (client_id, title, document_id)
+       VALUES ($1, $2, $3)
        RETURNING ${CONVERSATION_SELECT_COLUMNS}`,
-      [title, documentId],
+      [clientId, title, documentId],
     );
     return result.rows[0];
   }
 
-  async listMessages(conversationId: string): Promise<MessageRecord[]> {
+  async listMessages(
+    conversationId: string,
+    clientId = '',
+  ): Promise<MessageRecord[]> {
     const existing = await this.pool.query<{ id: string }>(
-      'SELECT id FROM conversations WHERE id = $1',
-      [conversationId],
+      'SELECT id FROM conversations WHERE id = $1 AND client_id = $2',
+      [conversationId, clientId],
     );
     if (existing.rows.length === 0) {
       throw new NotFoundException('会话不存在');
@@ -146,10 +179,11 @@ export class ConversationsService {
 
   async deleteConversation(
     conversationId: string,
+    clientId = '',
   ): Promise<{ deleted: true; id: string }> {
     const result = await this.pool.query<{ id: string }>(
-      'DELETE FROM conversations WHERE id = $1 RETURNING id',
-      [conversationId],
+      'DELETE FROM conversations WHERE id = $1 AND client_id = $2 RETURNING id',
+      [conversationId, clientId],
     );
     if (result.rows.length === 0) {
       throw new NotFoundException('会话不存在');

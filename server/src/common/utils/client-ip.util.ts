@@ -1,18 +1,18 @@
 import type { Request } from 'express';
 
 /**
- * 提取客户端真实 IP（兼容 Nginx X-Forwarded-For / X-Real-IP 与本地 IPv6 映射地址）
+ * 提取客户端真实 IP：
+ * 在单层 Nginx 反代架构下优先信任由 Nginx 用 $remote_addr 覆写的 X-Real-IP，
+ * 避免读取可被客户端任意伪造的 X-Forwarded-For 首项而绕过单 IP 限流与日配额。
  */
 export function extractClientIp(req: Request): string {
-  const forwarded = req.headers['x-forwarded-for'];
+  const realIpHeader = req.headers['x-real-ip'];
   let rawIp = '';
 
-  if (typeof forwarded === 'string' && forwarded.trim()) {
-    rawIp = forwarded.split(',')[0].trim();
-  } else if (Array.isArray(forwarded) && forwarded[0]) {
-    rawIp = forwarded[0].split(',')[0].trim();
-  } else if (typeof req.headers['x-real-ip'] === 'string') {
-    rawIp = req.headers['x-real-ip'].trim();
+  if (typeof realIpHeader === 'string' && realIpHeader.trim()) {
+    rawIp = realIpHeader.trim();
+  } else if (Array.isArray(realIpHeader) && realIpHeader[0]?.trim()) {
+    rawIp = realIpHeader[0].trim();
   } else {
     rawIp = req.ip || req.socket?.remoteAddress || '';
   }

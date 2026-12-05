@@ -16,6 +16,7 @@ import type {
 import { ConversationsService } from '../conversations/conversations.service.js';
 import { PG_POOL } from '../database/database.constants.js';
 import { ChatCacheService } from './chat-cache.service.js';
+import { ChatQuotaService } from './chat-quota.service.js';
 import {
   MAX_HISTORY_MESSAGES,
   MAX_QUESTION_LENGTH,
@@ -29,6 +30,7 @@ const UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 export interface PreparedChatContext {
+  clientId: string;
   question: string;
   existingConversation: ConversationRecord | null;
   documentId: string | null;
@@ -47,6 +49,7 @@ export class ChatService {
     private readonly aiService: AiService,
     private readonly conversationsService: ConversationsService,
     private readonly chatCacheService: ChatCacheService,
+    private readonly chatQuotaService: ChatQuotaService,
     private readonly config: ConfigService,
   ) {
     const rawTopK = Number(this.config.get('RAG_TOP_K'));
@@ -67,6 +70,7 @@ export class ChatService {
    */
   async prepareContext(
     body: ChatStreamRequest | undefined,
+    clientId = '',
   ): Promise<PreparedChatContext> {
     if (!body || typeof body !== 'object') {
       throw new BadRequestException('请求体不能为空');
@@ -94,6 +98,7 @@ export class ChatService {
       existingConversation =
         await this.conversationsService.getConversationById(
           body.conversationId,
+          clientId,
         );
       if (!existingConversation) {
         throw new NotFoundException('会话不存在');
@@ -109,12 +114,20 @@ export class ChatService {
         typeof body.documentId === 'string' &&
         UUID_PATTERN.test(body.documentId)
       ) {
-        const docCheck = await this.pool.query<{ id: string; title: string }>(
-          'SELECT id, title FROM documents WHERE id = $1',
-          [body.documentId],
-        );
+        const docCheck = await this.pool.query<{
+          id: string;
+          title: string;
+          status: string;
+        }>('SELECT id, title, status FROM documents WHERE id = $1', [
+          body.documentId,
+        ]);
         if (docCheck.rows.length === 0) {
           throw new NotFoundException('指定的文档不存在');
+        }
+        if (docCheck.rows[0].status !== 'ready') {
+          throw new BadRequestException(
+            '该文档尚未解析就绪，暂时无法限定单篇检索',
+          );
         }
         documentId = body.documentId;
         documentTitle = docCheck.rows[0].title;
@@ -124,11 +137,15 @@ export class ChatService {
     } else {
       documentId = existingConversation?.documentId ?? null;
       if (documentId) {
-        const docCheck = await this.pool.query<{ title: string }>(
-          'SELECT title FROM documents WHERE id = $1',
-          [documentId],
-        );
-        documentTitle = docCheck.rows[0]?.title ?? null;
+        const docCheck = await this.pool.query<{
+          title: string;
+          status: string;
+        }>('SELECT title, status FROM documents WHERE id = $1', [documentId]);
+        if (docCheck.rows[0]?.status === 'ready') {
+          documentTitle = docCheck.rows[0].title;
+        } else {
+          documentId = null;
+        }
       }
     }
 
@@ -138,6 +155,7 @@ export class ChatService {
       existingConversation.documentId !== documentId;
 
     return {
+      clientId,
       question,
       existingConversation,
       documentId,
@@ -148,15 +166,19 @@ export class ChatService {
 
   async executeStream(
     ctx: PreparedChatContext,
+    clientIp: string,
     emit: SseEmitter,
     signal: AbortSignal,
   ): Promise<void> {
     const conversation =
       ctx.existingConversation ??
-      (await this.conversationsService.createConversation({
-        title: ctx.question.slice(0, 30),
-        documentId: ctx.documentId,
-      }));
+      (await this.conversationsService.createConversation(
+        {
+          title: ctx.question.slice(0, 30),
+          documentId: ctx.documentId,
+        },
+        ctx.clientId,
+      ));
 
     if (ctx.scopeExplicitlyChanged) {
       await this.pool.query(
@@ -169,7 +191,10 @@ export class ChatService {
 
     // 先拉取历史消息，再写入本轮 user 消息，避免把当前问题重复放进历史
     const priorMessages = ctx.existingConversation
-      ? await this.conversationsService.listMessages(conversation.id)
+      ? await this.conversationsService.listMessages(
+          conversation.id,
+          ctx.clientId,
+        )
       : [];
 
     await this.conversationsService.addMessage({
@@ -182,7 +207,7 @@ export class ChatService {
       return;
     }
 
-    // 仅对无历史上下文的独立首轮提问走版本化缓存，避免多轮指代（如“展开第二点”）串味
+    // 仅对无历史上下文的独立首轮提问走版本化缓存，命中缓存不消耗大模型与每日配额
     const cacheEligible = priorMessages.length === 0;
     if (cacheEligible) {
       const cached = await this.chatCacheService.get(
@@ -205,6 +230,17 @@ export class ChatService {
         emit('done', { messageId: saved.id, cached: true });
         return;
       }
+    }
+
+    // 真正需要调用模型前再扣减当日配额，确保 400/404 与缓存命中都不白扣额度
+    const quotaResult = await this.chatQuotaService.consumeDailyQuota(clientIp);
+    if (!quotaResult.allowed) {
+      const quotaMsg =
+        quotaResult.blockedBy === 'global'
+          ? `全站今日演示额度已用完（上限 ${quotaResult.globalLimit} 次），请明天再试`
+          : `今日单 IP 体验次数已达上限（${quotaResult.ipLimit} 次），请明天再试`;
+      emit('error', { message: quotaMsg });
+      return;
     }
 
     // 多轮追问时执行 Query Rewrite，补全省略主语/代词（如“它有啥缺点？”）提升 pgvector 召回率

@@ -41,11 +41,15 @@ CREATE INDEX IF NOT EXISTS idx_chunks_embedding_hnsw
 -- 3. 会话表：管理多轮对话，可选限定检索单篇文档（NULL 表示检索全知识库）
 CREATE TABLE IF NOT EXISTS conversations (
   id           UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  client_id    VARCHAR(64) NOT NULL DEFAULT '',
   title        VARCHAR(255) NOT NULL DEFAULT '新对话',
   document_id  UUID REFERENCES documents(id) ON DELETE SET NULL,
   created_at   TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at   TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+CREATE INDEX IF NOT EXISTS idx_conversations_client
+  ON conversations (client_id, updated_at DESC);
 
 -- 4. 消息表：保存用户提问、AI 回答及 JSONB 引用溯源卡片
 CREATE TABLE IF NOT EXISTS messages (

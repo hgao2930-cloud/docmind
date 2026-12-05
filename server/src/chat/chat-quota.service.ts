@@ -180,6 +180,41 @@ export class ChatQuotaService {
     };
   }
 
+  async checkDailyQuotaAvailable(
+    ip: string,
+    now = new Date(),
+  ): Promise<DailyQuotaCheckResult> {
+    const status = await this.getQuotaStatus(ip, now);
+    if (status.global.remaining <= 0) {
+      return {
+        allowed: false,
+        blockedBy: 'global',
+        ipUsed: status.ip.used,
+        ipLimit: status.ip.limit,
+        globalUsed: status.global.used,
+        globalLimit: status.global.limit,
+      };
+    }
+    if (status.ip.remaining <= 0) {
+      return {
+        allowed: false,
+        blockedBy: 'ip',
+        ipUsed: status.ip.used,
+        ipLimit: status.ip.limit,
+        globalUsed: status.global.used,
+        globalLimit: status.global.limit,
+      };
+    }
+    return {
+      allowed: true,
+      blockedBy: null,
+      ipUsed: status.ip.used,
+      ipLimit: status.ip.limit,
+      globalUsed: status.global.used,
+      globalLimit: status.global.limit,
+    };
+  }
+
   async consumeDailyQuota(
     ip: string,
     now = new Date(),
