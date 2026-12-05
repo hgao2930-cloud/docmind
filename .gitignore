@@ -25,3 +25,8 @@ Thumbs.db
 .vscode/*
 !.vscode/extensions.json
 !.vscode/settings.json
+
+# Local planning, study notes, and personal resume files
+PLAN.md
+DOCMIND_STUDY_GUIDE.md
+*简历*
