@@ -159,9 +159,12 @@ onMounted(() => {
             ☰ 知识库 ({{ documents.length }})
           </button>
 
-          <div class="scope-pill">
+          <div
+            class="scope-pill"
+            :class="{ 'is-single': Boolean(selectedDocument) }"
+          >
             <span class="scope-pill-label">当前检索范围：</span>
-            <strong v-if="selectedDocument">
+            <strong v-if="selectedDocument" class="scope-name">
               限定单篇「{{ selectedDocument.title }}」
             </strong>
             <strong v-else>
@@ -217,7 +220,6 @@ onMounted(() => {
         @select-conversation="handleSelectConversation"
         @new-conversation="handleNewConversation"
         @delete-conversation="removeConversation"
-        @reset-scope="selectScope(null)"
         @dismiss-error="dismissError"
       />
     </main>
@@ -284,34 +286,56 @@ onMounted(() => {
 }
 
 .scope-pill {
-  padding: 5px 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  padding: 4px 10px 4px 12px;
   border-radius: 999px;
   background: var(--bg-subtle);
   border: 1px solid var(--border);
   font-size: 12px;
   color: var(--text-secondary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+}
+
+.scope-pill.is-single {
+  background: var(--warning-bg);
+  border-color: var(--warning-border);
+  color: var(--warning-text);
 }
 
 .scope-pill strong {
   color: var(--text-primary);
 }
 
+.scope-pill.is-single strong {
+  color: var(--warning-text);
+}
+
+.scope-name {
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .scope-reset-x {
-  margin-left: 8px;
-  padding: 1px 7px;
+  flex-shrink: 0;
+  margin-left: 6px;
+  padding: 2px 8px;
   border-radius: 999px;
-  border: 1px solid var(--accent-border);
-  background: var(--accent-soft);
-  color: var(--accent-hover);
+  border: 1px solid var(--warning-border);
+  background: #ffffff;
+  color: var(--warning-text);
   font-size: 11px;
   font-weight: 600;
+  line-height: 1.3;
+  transition: background 0.15s, border-color 0.15s;
 }
 
 .scope-reset-x:hover {
-  background: #dbeafe;
+  background: #fef3c7;
+  border-color: #f59e0b;
 }
 
 .health-pill {

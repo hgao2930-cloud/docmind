@@ -25,7 +25,6 @@ const emit = defineEmits<{
   selectConversation: [id: string];
   newConversation: [];
   deleteConversation: [id: string];
-  resetScope: [];
   dismissError: [];
 }>();
 
@@ -170,45 +169,10 @@ watch(
     </div>
 
     <div
-      class="active-conv-banner"
-      :style="{ borderLeftColor: activeAccent }"
+      ref="messageListRef"
+      class="message-viewport"
+      :style="{ borderTopColor: activeAccent }"
     >
-      <div class="banner-left">
-        <i
-          class="banner-dot"
-          :class="{ 'is-pulsing': streaming }"
-          :style="{ backgroundColor: activeAccent }"
-        />
-        <span class="banner-title">
-          {{ activeConversation ? activeConversation.title : '新对话（未发送）' }}
-        </span>
-        <span class="banner-count">{{ messages.length }} 条消息</span>
-      </div>
-
-      <div class="banner-right">
-        <span
-          class="banner-scope"
-          :class="{ 'is-single': Boolean(selectedDocument) }"
-        >
-          {{
-            selectedDocument
-              ? `单篇：${selectedDocument.title}`
-              : `全库（${readyDocCount} 篇）`
-          }}
-        </span>
-        <button
-          v-if="selectedDocument"
-          type="button"
-          class="banner-reset-btn"
-          title="恢复检索全部就绪文档"
-          @click="emit('resetScope')"
-        >
-          切回全部
-        </button>
-      </div>
-    </div>
-
-    <div ref="messageListRef" class="message-viewport">
       <div v-if="loadingMessages" class="empty-stage">
         <div class="loading-tip">正在加载历史对话...</div>
       </div>
@@ -245,6 +209,19 @@ watch(
       </div>
 
       <div v-else class="message-list">
+        <div class="session-divider">
+          <span class="session-pill">
+            <i
+              class="session-dot"
+              :style="{ backgroundColor: activeAccent }"
+            />
+            <span class="session-title">
+              {{ activeConversation ? activeConversation.title : '新对话' }}
+            </span>
+            <span class="session-sep">·</span>
+            <span>{{ messages.length }} 条消息</span>
+          </span>
+        </div>
         <article
           v-for="msg in messages"
           :key="msg.id"
@@ -480,97 +457,8 @@ watch(
   border-radius: 999px;
 }
 
-.conv-color-dot.is-pulsing,
-.banner-dot.is-pulsing {
+.conv-color-dot.is-pulsing {
   animation: pulse-dot 1s ease-in-out infinite;
-}
-
-.active-conv-banner {
-  flex-shrink: 0;
-  margin: 10px 22px 0;
-  padding: 8px 14px;
-  border-radius: 10px;
-  background: var(--bg-surface);
-  border: 1px solid var(--border);
-  border-left: 4px solid var(--accent);
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  box-shadow: var(--shadow-sm);
-}
-
-.banner-left {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-
-.banner-dot {
-  flex-shrink: 0;
-  width: 8px;
-  height: 8px;
-  border-radius: 999px;
-}
-
-.banner-title {
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--text-primary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.banner-count {
-  flex-shrink: 0;
-  font-size: 11px;
-  font-family: var(--mono);
-  color: var(--text-muted);
-  padding: 1px 6px;
-  border-radius: 999px;
-  background: var(--bg-subtle);
-}
-
-.banner-right {
-  flex-shrink: 0;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.banner-scope {
-  font-size: 11.5px;
-  color: var(--text-secondary);
-  padding: 2px 8px;
-  border-radius: 999px;
-  background: var(--bg-subtle);
-  max-width: 220px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.banner-scope.is-single {
-  background: var(--warning-bg);
-  color: var(--warning-text);
-  border: 1px solid var(--warning-border);
-  font-weight: 600;
-}
-
-.banner-reset-btn {
-  padding: 2px 8px;
-  border-radius: 6px;
-  border: 1px solid var(--accent-border);
-  background: var(--accent-soft);
-  color: var(--accent-hover);
-  font-size: 11px;
-  font-weight: 600;
-}
-
-.banner-reset-btn:hover {
-  background: #dbeafe;
 }
 
 .conv-del {
@@ -591,7 +479,48 @@ watch(
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 20px 22px;
+  padding: 18px 22px 24px;
+  border-top: 3px solid transparent;
+  transition: border-top-color 0.2s ease;
+}
+
+.session-divider {
+  display: flex;
+  justify-content: center;
+  margin-bottom: 4px;
+}
+
+.session-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 4px 12px;
+  border-radius: 999px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.session-dot {
+  flex-shrink: 0;
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+}
+
+.session-title {
+  color: var(--text-secondary);
+  font-weight: 600;
+  max-width: 300px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.session-sep {
+  opacity: 0.5;
 }
 
 .empty-stage {
