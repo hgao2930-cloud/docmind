@@ -17,6 +17,8 @@
     "start:worker": "nest build && node dist/worker.js",
     "start:worker:dev": "nest build && node --watch dist/worker.js",
     "start:worker:prod": "node dist/worker.js",
+    "seed": "nest build && node dist/seed.js",
+    "seed:prod": "node dist/seed.js",
     "lint": "oxlint --type-aware src/ test/",
     "test": "vitest run",
     "test:watch": "vitest",
