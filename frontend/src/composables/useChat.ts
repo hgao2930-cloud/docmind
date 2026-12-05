@@ -1,4 +1,4 @@
-import { onUnmounted, ref } from 'vue';
+import { computed, onUnmounted, ref } from 'vue';
 import {
   deleteConversation,
   fetchConversationMessages,
@@ -16,6 +16,11 @@ export interface ChatUiMessage extends MessageRecord {
   stopped?: boolean;
 }
 
+interface ActiveStreamEntry {
+  controller: AbortController;
+  assistantMsg: ChatUiMessage;
+}
+
 function isAbortError(err: unknown): boolean {
   return err instanceof DOMException && err.name === 'AbortError';
 }
@@ -23,15 +28,41 @@ function isAbortError(err: unknown): boolean {
 export function useChat() {
   const conversations = ref<ConversationRecord[]>([]);
   const activeConversationId = ref<string | null>(null);
-  const messages = ref<ChatUiMessage[]>([]);
+  const activeDraftKey = ref<string | null>(null);
+
+  // 按会话 key（真实 conversationId 或临时 draftKey）独立保存消息与流式控制器，切换会话不中断后台生成
+  const messagesByKey = ref<Record<string, ChatUiMessage[]>>({});
+  const activeStreams = ref<Record<string, ActiveStreamEntry>>({});
   const loadingMessages = ref(false);
-  const streaming = ref(false);
   const chatError = ref<string | null>(null);
   const quota = ref<QuotaStatus | null>(null);
 
-  let activeAbortController: AbortController | null = null;
   let loadMessagesToken = 0;
   let tempIdSeed = -1;
+
+  const currentViewKey = computed<string | null>(
+    () => activeConversationId.value ?? activeDraftKey.value,
+  );
+
+  const messages = computed<ChatUiMessage[]>(() => {
+    const key = currentViewKey.value;
+    return key ? (messagesByKey.value[key] ?? []) : [];
+  });
+
+  const streaming = computed<boolean>(() => {
+    const key = currentViewKey.value;
+    return key ? Boolean(activeStreams.value[key]) : false;
+  });
+
+  const streamingConversationIds = computed<Set<string>>(() => {
+    const ids = new Set<string>();
+    for (const key of Object.keys(activeStreams.value)) {
+      if (!key.startsWith('__draft_')) {
+        ids.add(key);
+      }
+    }
+    return ids;
+  });
 
   function dismissError(): void {
     chatError.value = null;
@@ -53,29 +84,43 @@ export function useChat() {
     }
   }
 
-  function stopStreaming(): void {
-    if (!activeAbortController) {
+  function abortStreamByKey(key: string): void {
+    const entry = activeStreams.value[key];
+    if (!entry) {
       return;
     }
-    activeAbortController.abort();
-    activeAbortController = null;
-    streaming.value = false;
+    delete activeStreams.value[key];
+    entry.controller.abort();
+    entry.assistantMsg.streaming = false;
+    entry.assistantMsg.stopped = true;
+  }
 
-    const last = messages.value[messages.value.length - 1];
-    if (last && last.role === 'assistant' && last.streaming) {
-      last.streaming = false;
-      last.stopped = true;
+  function stopStreaming(): void {
+    const key = currentViewKey.value;
+    if (key) {
+      abortStreamByKey(key);
     }
   }
 
   async function selectConversation(conversationId: string): Promise<void> {
-    if (activeConversationId.value === conversationId && !loadingMessages.value) {
+    if (
+      activeConversationId.value === conversationId &&
+      !loadingMessages.value
+    ) {
       return;
     }
 
-    stopStreaming();
+    // 切换会话时不中断其他会话的后台生成，仅切换当前视图指针
     chatError.value = null;
+    activeDraftKey.value = null;
     activeConversationId.value = conversationId;
+
+    // 若目标会话正在后台流式生成中，直接展示内存中的实时流式消息，不用库里尚未落完的旧记录覆盖
+    if (activeStreams.value[conversationId] && messagesByKey.value[conversationId]) {
+      loadingMessages.value = false;
+      return;
+    }
+
     loadingMessages.value = true;
     const token = ++loadMessagesToken;
 
@@ -84,7 +129,10 @@ export function useChat() {
       if (token !== loadMessagesToken) {
         return;
       }
-      messages.value = history;
+      // 再次确认期间没有新启动流，避免覆盖实时消息
+      if (!activeStreams.value[conversationId]) {
+        messagesByKey.value[conversationId] = history;
+      }
     } catch (err) {
       if (token !== loadMessagesToken) {
         return;
@@ -99,23 +147,22 @@ export function useChat() {
   }
 
   function startNewConversation(): void {
-    stopStreaming();
+    // 不中断正在后台生成的会话，仅切换到全新空白草稿视图
     loadMessagesToken++;
     activeConversationId.value = null;
-    messages.value = [];
+    activeDraftKey.value = null;
+    loadingMessages.value = false;
     chatError.value = null;
   }
 
   async function removeConversation(conversationId: string): Promise<void> {
-    if (activeConversationId.value === conversationId) {
-      stopStreaming();
-    }
+    abortStreamByKey(conversationId);
 
     try {
       await deleteConversation(conversationId);
+      delete messagesByKey.value[conversationId];
       if (activeConversationId.value === conversationId) {
         activeConversationId.value = null;
-        messages.value = [];
       }
       await loadConversations();
     } catch (err) {
@@ -136,6 +183,17 @@ export function useChat() {
     chatError.value = null;
     const nowIso = new Date().toISOString();
 
+    let streamKey: string;
+    if (activeConversationId.value) {
+      streamKey = activeConversationId.value;
+    } else {
+      streamKey = `__draft_${Date.now()}_${Math.abs(tempIdSeed--)}`;
+      activeDraftKey.value = streamKey;
+    }
+
+    const list = messagesByKey.value[streamKey] ?? [];
+    messagesByKey.value[streamKey] = list;
+
     const userMsg: ChatUiMessage = {
       id: tempIdSeed--,
       conversationId: activeConversationId.value ?? '',
@@ -155,11 +213,10 @@ export function useChat() {
       streaming: true,
     };
 
-    messages.value.push(userMsg, assistantMsg);
+    list.push(userMsg, assistantMsg);
 
     const controller = new AbortController();
-    activeAbortController = controller;
-    streaming.value = true;
+    activeStreams.value[streamKey] = { controller, assistantMsg };
 
     try {
       await streamChatRequest(
@@ -170,9 +227,34 @@ export function useChat() {
         },
         {
           onConversation: ({ conversationId }) => {
-            activeConversationId.value = conversationId;
             userMsg.conversationId = conversationId;
             assistantMsg.conversationId = conversationId;
+
+            if (streamKey !== conversationId) {
+              const oldKey = streamKey;
+              streamKey = conversationId;
+
+              if (messagesByKey.value[oldKey]) {
+                messagesByKey.value[conversationId] =
+                  messagesByKey.value[oldKey];
+                delete messagesByKey.value[oldKey];
+              }
+              if (activeStreams.value[oldKey]) {
+                activeStreams.value[conversationId] =
+                  activeStreams.value[oldKey];
+                delete activeStreams.value[oldKey];
+              }
+
+              // 仅当用户仍停留在当前新建草稿视图时，才自动绑定到新会话 ID；若已切走则不抢焦点
+              if (
+                activeConversationId.value === null &&
+                activeDraftKey.value === oldKey
+              ) {
+                activeConversationId.value = conversationId;
+                activeDraftKey.value = null;
+              }
+            }
+
             void loadConversations();
           },
           onSources: (sources) => {
@@ -189,7 +271,9 @@ export function useChat() {
             void loadQuota();
           },
           onError: ({ message }) => {
-            chatError.value = message;
+            if (currentViewKey.value === streamKey) {
+              chatError.value = message;
+            }
             assistantMsg.streaming = false;
           },
         },
@@ -205,31 +289,36 @@ export function useChat() {
         return;
       }
 
-      chatError.value =
-        err instanceof Error && err.message
-          ? err.message
-          : '问答请求失败，请稍后重试';
+      if (currentViewKey.value === streamKey) {
+        chatError.value =
+          err instanceof Error && err.message
+            ? err.message
+            : '问答请求失败，请稍后重试';
+      }
       assistantMsg.streaming = false;
 
-      // 若请求在流开始前即被 429 / 400 拒绝，移除空的占位气泡
       if (!assistantMsg.content.trim() && assistantMsg.sources.length === 0) {
-        const idx = messages.value.indexOf(assistantMsg);
-        if (idx !== -1) {
-          messages.value.splice(idx, 1);
+        const targetList = messagesByKey.value[streamKey];
+        if (targetList) {
+          const idx = targetList.indexOf(assistantMsg);
+          if (idx !== -1) {
+            targetList.splice(idx, 1);
+          }
         }
       }
       void loadQuota();
     } finally {
-      if (activeAbortController === controller) {
-        activeAbortController = null;
+      if (activeStreams.value[streamKey]?.controller === controller) {
+        delete activeStreams.value[streamKey];
       }
-      streaming.value = false;
       assistantMsg.streaming = false;
     }
   }
 
   onUnmounted(() => {
-    stopStreaming();
+    for (const key of Object.keys(activeStreams.value)) {
+      abortStreamByKey(key);
+    }
   });
 
   return {
@@ -238,6 +327,7 @@ export function useChat() {
     messages,
     loadingMessages,
     streaming,
+    streamingConversationIds,
     chatError,
     quota,
     loadConversations,

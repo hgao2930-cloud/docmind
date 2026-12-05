@@ -37,6 +37,7 @@ const {
   messages,
   loadingMessages,
   streaming,
+  streamingConversationIds,
   chatError,
   quota,
   loadConversations,
@@ -177,6 +178,7 @@ onMounted(() => {
         :messages="messages"
         :loading-messages="loadingMessages"
         :streaming="streaming"
+        :streaming-conversation-ids="streamingConversationIds"
         :chat-error="chatError"
         :quota="quota"
         :selected-document="selectedDocument"

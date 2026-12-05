@@ -11,6 +11,7 @@ const props = defineProps<{
   messages: ChatUiMessage[];
   loadingMessages: boolean;
   streaming: boolean;
+  streamingConversationIds: Set<string>;
   chatError: string | null;
   quota: QuotaStatus | null;
   selectedDocument: DocumentRecord | null;
@@ -112,6 +113,11 @@ watch(
           @click="emit('selectConversation', conv.id)"
           @keydown.enter.space.prevent="emit('selectConversation', conv.id)"
         >
+          <i
+            v-if="streamingConversationIds.has(conv.id)"
+            class="conv-streaming-dot"
+            title="后台生成中"
+          />
           <span class="conv-title">{{ conv.title }}</span>
           <button
             type="button"
@@ -389,6 +395,15 @@ watch(
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.conv-streaming-dot {
+  flex-shrink: 0;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--accent);
+  animation: pulse-dot 1.1s ease-in-out infinite;
 }
 
 .conv-del {
