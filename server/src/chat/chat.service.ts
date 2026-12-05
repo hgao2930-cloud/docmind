@@ -1,0 +1,342 @@
+import {
+  BadRequestException,
+  Inject,
+  Injectable,
+  Logger,
+  NotFoundException,
+} from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import type { Pool } from 'pg';
+import { AiService, type ChatMessage } from '../ai/ai.service.js';
+import type {
+  ConversationRecord,
+  MessageRecord,
+  MessageSource,
+} from '../conversations/conversations.constants.js';
+import { ConversationsService } from '../conversations/conversations.service.js';
+import { PG_POOL } from '../database/database.constants.js';
+import { ChatCacheService } from './chat-cache.service.js';
+import {
+  MAX_HISTORY_MESSAGES,
+  MAX_QUESTION_LENGTH,
+  NO_HIT_REPLY,
+  type ChatStreamRequest,
+  type RetrievedChunk,
+  type SseEmitter,
+} from './chat.constants.js';
+
+const UUID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+export interface PreparedChatContext {
+  question: string;
+  existingConversation: ConversationRecord | null;
+  documentId: string | null;
+}
+
+@Injectable()
+export class ChatService {
+  private readonly logger = new Logger(ChatService.name);
+  private readonly topK: number;
+  private readonly similarityThreshold: number;
+
+  constructor(
+    @Inject(PG_POOL) private readonly pool: Pool,
+    private readonly aiService: AiService,
+    private readonly conversationsService: ConversationsService,
+    private readonly chatCacheService: ChatCacheService,
+    private readonly config: ConfigService,
+  ) {
+    const rawTopK = Number(this.config.get('RAG_TOP_K'));
+    this.topK =
+      Number.isInteger(rawTopK) && rawTopK >= 1 && rawTopK <= 20 ? rawTopK : 5;
+
+    const rawThreshold = Number(
+      this.config.get('RAG_SIMILARITY_THRESHOLD') ?? 0.35,
+    );
+    this.similarityThreshold =
+      Number.isFinite(rawThreshold) && rawThreshold >= 0 && rawThreshold <= 1
+        ? rawThreshold
+        : 0.35;
+  }
+
+  /**
+   * 在进入 SSE 流之前校验参数与实体存在性，保证非法请求返回标准 400 / 404 JSON
+   */
+  async prepareContext(
+    body: ChatStreamRequest | undefined,
+  ): Promise<PreparedChatContext> {
+    if (!body || typeof body !== 'object') {
+      throw new BadRequestException('请求体不能为空');
+    }
+
+    const question =
+      typeof body.question === 'string' ? body.question.trim() : '';
+    if (!question) {
+      throw new BadRequestException('问题内容不能为空');
+    }
+    if (question.length > MAX_QUESTION_LENGTH) {
+      throw new BadRequestException(
+        `问题长度不能超过 ${MAX_QUESTION_LENGTH} 个字符`,
+      );
+    }
+
+    let existingConversation: ConversationRecord | null = null;
+    if (body.conversationId !== undefined && body.conversationId !== null) {
+      if (
+        typeof body.conversationId !== 'string' ||
+        !UUID_PATTERN.test(body.conversationId)
+      ) {
+        throw new BadRequestException('conversationId 必须为合法的 UUID');
+      }
+      existingConversation =
+        await this.conversationsService.getConversationById(
+          body.conversationId,
+        );
+      if (!existingConversation) {
+        throw new NotFoundException('会话不存在');
+      }
+    }
+
+    let documentId: string | null;
+    if (body.documentId !== undefined) {
+      if (body.documentId === null) {
+        documentId = null;
+      } else if (
+        typeof body.documentId === 'string' &&
+        UUID_PATTERN.test(body.documentId)
+      ) {
+        const docCheck = await this.pool.query<{ id: string }>(
+          'SELECT id FROM documents WHERE id = $1',
+          [body.documentId],
+        );
+        if (docCheck.rows.length === 0) {
+          throw new NotFoundException('指定的文档不存在');
+        }
+        documentId = body.documentId;
+      } else {
+        throw new BadRequestException('documentId 必须为合法的 UUID 或 null');
+      }
+    } else {
+      documentId = existingConversation?.documentId ?? null;
+    }
+
+    return {
+      question,
+      existingConversation,
+      documentId,
+    };
+  }
+
+  async executeStream(
+    ctx: PreparedChatContext,
+    emit: SseEmitter,
+    signal: AbortSignal,
+  ): Promise<void> {
+    const conversation =
+      ctx.existingConversation ??
+      (await this.conversationsService.createConversation({
+        title: ctx.question.slice(0, 30),
+        documentId: ctx.documentId,
+      }));
+
+    emit('conversation', { conversationId: conversation.id });
+
+    // 先拉取历史消息，再写入本轮 user 消息，避免把当前问题重复放进历史
+    const priorMessages = ctx.existingConversation
+      ? await this.conversationsService.listMessages(conversation.id)
+      : [];
+
+    await this.conversationsService.addMessage({
+      conversationId: conversation.id,
+      role: 'user',
+      content: ctx.question,
+    });
+
+    if (signal.aborted) {
+      return;
+    }
+
+    // 仅对无历史上下文的独立首轮提问走版本化缓存，避免多轮指代（如“展开第二点”）串味
+    const cacheEligible = priorMessages.length === 0;
+    if (cacheEligible) {
+      const cached = await this.chatCacheService.get(
+        ctx.question,
+        ctx.documentId,
+      );
+      if (signal.aborted) {
+        return;
+      }
+      if (cached) {
+        this.logger.log(`问答命中版本化缓存 conversation=${conversation.id}`);
+        emit('sources', cached.sources);
+        emit('delta', { text: cached.answer });
+        const saved = await this.conversationsService.addMessage({
+          conversationId: conversation.id,
+          role: 'assistant',
+          content: cached.answer,
+          sources: cached.sources,
+        });
+        emit('done', { messageId: saved.id, cached: true });
+        return;
+      }
+    }
+
+    const queryVector = await this.aiService.embedQuery(ctx.question);
+    if (signal.aborted) {
+      return;
+    }
+
+    const matchedChunks = await this.retrieveChunks(
+      queryVector,
+      ctx.documentId,
+    );
+    if (signal.aborted) {
+      return;
+    }
+
+    if (matchedChunks.length === 0) {
+      emit('sources', []);
+      emit('delta', { text: NO_HIT_REPLY });
+      const saved = await this.conversationsService.addMessage({
+        conversationId: conversation.id,
+        role: 'assistant',
+        content: NO_HIT_REPLY,
+        sources: [],
+      });
+      emit('done', { messageId: saved.id, cached: false });
+      return;
+    }
+
+    const sources = this.toMessageSources(matchedChunks);
+    emit('sources', sources);
+
+    const promptMessages = this.buildRagMessages(
+      ctx.question,
+      matchedChunks,
+      priorMessages,
+    );
+
+    let fullAnswer = '';
+    for await (const delta of this.aiService.streamChat({
+      messages: promptMessages,
+      signal,
+    })) {
+      if (signal.aborted) {
+        break;
+      }
+      fullAnswer += delta;
+      emit('delta', { text: delta });
+    }
+
+    if (signal.aborted) {
+      this.logger.log(
+        `会话 ${conversation.id} 前端主动中断生成（已输出 ${fullAnswer.length} 字）`,
+      );
+      if (fullAnswer.trim()) {
+        await this.conversationsService
+          .addMessage({
+            conversationId: conversation.id,
+            role: 'assistant',
+            content: fullAnswer,
+            sources,
+          })
+          .catch(() => undefined);
+      }
+      return;
+    }
+
+    const finalContent = fullAnswer.trim() || NO_HIT_REPLY;
+    const saved = await this.conversationsService.addMessage({
+      conversationId: conversation.id,
+      role: 'assistant',
+      content: finalContent,
+      sources,
+    });
+
+    // 仅当正常命中且完整生成（非空、未被中断）时写入版本化缓存
+    if (cacheEligible && fullAnswer.trim().length > 0) {
+      await this.chatCacheService.set(ctx.question, ctx.documentId, {
+        answer: finalContent,
+        sources,
+        cachedAt: new Date().toISOString(),
+      });
+    }
+
+    emit('done', { messageId: saved.id, cached: false });
+  }
+
+  async retrieveChunks(
+    queryVector: number[],
+    documentId: string | null,
+  ): Promise<RetrievedChunk[]> {
+    const result = await this.pool.query<RetrievedChunk>(
+      `SELECT
+         c.document_id AS "documentId",
+         d.title AS "documentTitle",
+         c.chunk_index AS "chunkIndex",
+         c.content,
+         (1 - (c.embedding <=> $1::vector))::float8 AS score
+       FROM document_chunks c
+       INNER JOIN documents d ON d.id = c.document_id
+       WHERE d.status = 'ready'
+         AND ($2::uuid IS NULL OR c.document_id = $2::uuid)
+       ORDER BY c.embedding <=> $1::vector ASC
+       LIMIT $3`,
+      [JSON.stringify(queryVector), documentId, this.topK],
+    );
+
+    return result.rows.filter((row) => row.score >= this.similarityThreshold);
+  }
+
+  private toMessageSources(chunks: RetrievedChunk[]): MessageSource[] {
+    return chunks.map((chunk, idx) => ({
+      index: idx + 1,
+      documentId: chunk.documentId,
+      documentTitle: chunk.documentTitle,
+      chunkIndex: chunk.chunkIndex,
+      score: Number(chunk.score.toFixed(4)),
+      excerpt:
+        chunk.content.length > 260
+          ? `${chunk.content.slice(0, 260)}...`
+          : chunk.content,
+    }));
+  }
+
+  private buildRagMessages(
+    question: string,
+    chunks: RetrievedChunk[],
+    priorMessages: MessageRecord[],
+  ): ChatMessage[] {
+    const systemPrompt = [
+      '你是 DocMind 文档知识库问答助手。请严格遵循以下规则：',
+      '1. 只能依据下方提供的「知识库参考片段」回答问题，禁止编造参考片段中未提及的事实。',
+      '2. 在回答中使用 [1]、[2] 这样的角标标注引用来源，对应下方参考片段的编号。',
+      '3. 如果参考片段只能部分回答问题，请如实说明已有信息并指出缺失部分。',
+      '4. 使用清晰、简洁的中文 Markdown 格式作答。',
+    ].join('\n');
+
+    const contextText = chunks
+      .map(
+        (chunk, idx) =>
+          `[${idx + 1}] 文档《${chunk.documentTitle}》（切片 #${chunk.chunkIndex + 1}，相似度 ${chunk.score.toFixed(2)}）：\n${chunk.content}`,
+      )
+      .join('\n\n---\n\n');
+
+    const historyMessages: ChatMessage[] = priorMessages
+      .slice(-MAX_HISTORY_MESSAGES)
+      .map((msg) => ({
+        role: msg.role,
+        content: msg.content,
+      }));
+
+    return [
+      { role: 'system', content: systemPrompt },
+      ...historyMessages,
+      {
+        role: 'user',
+        content: `【知识库参考片段】\n${contextText}\n\n【用户问题】\n${question}`,
+      },
+    ];
+  }
+}

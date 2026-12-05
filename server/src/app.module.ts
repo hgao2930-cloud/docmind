@@ -7,6 +7,8 @@ import { HealthModule } from './health/health.module.js';
 import { AiModule } from './ai/ai.module.js';
 import { createBullRootModule } from './queue/bull-config.util.js';
 import { DocumentsModule } from './documents/documents.module.js';
+import { ConversationsModule } from './conversations/conversations.module.js';
+import { ChatModule } from './chat/chat.module.js';
 
 @Module({
   imports: [ConfigModule.forRoot({
@@ -21,7 +23,7 @@ import { DocumentsModule } from './documents/documents.module.js';
       }
       return config
     }
-  }),DatabaseModule,createBullRootModule(),HealthModule,AiModule,DocumentsModule],
+  }),DatabaseModule,createBullRootModule(),HealthModule,AiModule,DocumentsModule,ConversationsModule,ChatModule],
   controllers: [AppController],
   providers: [AppService],
 })
