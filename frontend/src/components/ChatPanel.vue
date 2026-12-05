@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { nextTick, ref, watch } from 'vue';
+import { computed, nextTick, ref, watch } from 'vue';
 import type { ConversationRecord, QuotaStatus } from '@/api/chat';
 import type { DocumentRecord } from '@/api/documents';
 import type { ChatUiMessage } from '@/composables/useChat';
@@ -25,8 +25,37 @@ const emit = defineEmits<{
   selectConversation: [id: string];
   newConversation: [];
   deleteConversation: [id: string];
+  resetScope: [];
   dismissError: [];
 }>();
+
+const CONV_ACCENT_PALETTE = [
+  '#2563eb', // blue
+  '#7c3aed', // violet
+  '#0d9488', // teal
+  '#d97706', // amber
+  '#db2777', // pink
+  '#059669', // emerald
+];
+
+function getConvAccent(id: string | null): string {
+  if (!id) {
+    return '#64748b';
+  }
+  let hash = 0;
+  for (let i = 0; i < id.length; i++) {
+    hash = (hash * 31 + id.charCodeAt(i)) >>> 0;
+  }
+  return CONV_ACCENT_PALETTE[hash % CONV_ACCENT_PALETTE.length];
+}
+
+const activeConversation = computed(
+  () =>
+    props.conversations.find((c) => c.id === props.activeConversationId) ??
+    null,
+);
+
+const activeAccent = computed(() => getConvAccent(props.activeConversationId));
 
 const SUGGESTED_QUESTIONS = [
   '这份知识库的核心技术栈和整体架构是什么？',
@@ -107,6 +136,11 @@ watch(
           :key="conv.id"
           class="conv-tab"
           :class="{ 'is-active': activeConversationId === conv.id }"
+          :style="
+            activeConversationId === conv.id
+              ? { borderColor: getConvAccent(conv.id) }
+              : undefined
+          "
           role="button"
           tabindex="0"
           :title="conv.title"
@@ -114,9 +148,12 @@ watch(
           @keydown.enter.space.prevent="emit('selectConversation', conv.id)"
         >
           <i
-            v-if="streamingConversationIds.has(conv.id)"
-            class="conv-streaming-dot"
-            title="后台生成中"
+            class="conv-color-dot"
+            :class="{ 'is-pulsing': streamingConversationIds.has(conv.id) }"
+            :style="{ backgroundColor: getConvAccent(conv.id) }"
+            :title="
+              streamingConversationIds.has(conv.id) ? '后台生成中' : conv.title
+            "
           />
           <span class="conv-title">{{ conv.title }}</span>
           <button
@@ -129,6 +166,45 @@ watch(
             ✕
           </button>
         </div>
+      </div>
+    </div>
+
+    <div
+      class="active-conv-banner"
+      :style="{ borderLeftColor: activeAccent }"
+    >
+      <div class="banner-left">
+        <i
+          class="banner-dot"
+          :class="{ 'is-pulsing': streaming }"
+          :style="{ backgroundColor: activeAccent }"
+        />
+        <span class="banner-title">
+          {{ activeConversation ? activeConversation.title : '新对话（未发送）' }}
+        </span>
+        <span class="banner-count">{{ messages.length }} 条消息</span>
+      </div>
+
+      <div class="banner-right">
+        <span
+          class="banner-scope"
+          :class="{ 'is-single': Boolean(selectedDocument) }"
+        >
+          {{
+            selectedDocument
+              ? `单篇：${selectedDocument.title}`
+              : `全库（${readyDocCount} 篇）`
+          }}
+        </span>
+        <button
+          v-if="selectedDocument"
+          type="button"
+          class="banner-reset-btn"
+          title="恢复检索全部就绪文档"
+          @click="emit('resetScope')"
+        >
+          切回全部
+        </button>
       </div>
     </div>
 
@@ -397,13 +473,104 @@ watch(
   white-space: nowrap;
 }
 
-.conv-streaming-dot {
+.conv-color-dot {
   flex-shrink: 0;
-  width: 6px;
-  height: 6px;
+  width: 7px;
+  height: 7px;
   border-radius: 999px;
-  background: var(--accent);
-  animation: pulse-dot 1.1s ease-in-out infinite;
+}
+
+.conv-color-dot.is-pulsing,
+.banner-dot.is-pulsing {
+  animation: pulse-dot 1s ease-in-out infinite;
+}
+
+.active-conv-banner {
+  flex-shrink: 0;
+  margin: 10px 22px 0;
+  padding: 8px 14px;
+  border-radius: 10px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-left: 4px solid var(--accent);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  box-shadow: var(--shadow-sm);
+}
+
+.banner-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.banner-dot {
+  flex-shrink: 0;
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+}
+
+.banner-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.banner-count {
+  flex-shrink: 0;
+  font-size: 11px;
+  font-family: var(--mono);
+  color: var(--text-muted);
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--bg-subtle);
+}
+
+.banner-right {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.banner-scope {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--bg-subtle);
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.banner-scope.is-single {
+  background: var(--warning-bg);
+  color: var(--warning-text);
+  border: 1px solid var(--warning-border);
+  font-weight: 600;
+}
+
+.banner-reset-btn {
+  padding: 2px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--accent-border);
+  background: var(--accent-soft);
+  color: var(--accent-hover);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.banner-reset-btn:hover {
+  background: #dbeafe;
 }
 
 .conv-del {

@@ -79,6 +79,25 @@ function handleSendQuestion(question: string): void {
   void sendQuestion(question, selectedScopeId.value);
 }
 
+function handleSelectConversation(conversationId: string): void {
+  void selectConversation(conversationId);
+  const conv = conversations.value.find((c) => c.id === conversationId);
+  if (conv?.documentId) {
+    const isDocReady = readyDocuments.value.some(
+      (doc) => doc.id === conv.documentId,
+    );
+    selectScope(isDocReady ? conv.documentId : null);
+  } else {
+    selectScope(null);
+  }
+}
+
+function handleNewConversation(): void {
+  startNewConversation();
+  // 新建对话默认复位为“全部就绪文档”，避免误沿用上一个对话的单篇锁定
+  selectScope(null);
+}
+
 watch(documents, (list) => {
   if (!previewingDoc.value) {
     return;
@@ -148,6 +167,15 @@ onMounted(() => {
             <strong v-else>
               全部就绪文档（{{ readyDocuments.length }} 篇）
             </strong>
+            <button
+              v-if="selectedDocument"
+              type="button"
+              class="scope-reset-x"
+              title="切回全部就绪文档"
+              @click="selectScope(null)"
+            >
+              ✕ 切回全部
+            </button>
           </div>
         </div>
 
@@ -186,9 +214,10 @@ onMounted(() => {
         :total-chunks="totalChunks"
         @send="handleSendQuestion"
         @stop="stopStreaming"
-        @select-conversation="selectConversation"
-        @new-conversation="startNewConversation"
+        @select-conversation="handleSelectConversation"
+        @new-conversation="handleNewConversation"
         @delete-conversation="removeConversation"
+        @reset-scope="selectScope(null)"
         @dismiss-error="dismissError"
       />
     </main>
@@ -268,6 +297,21 @@ onMounted(() => {
 
 .scope-pill strong {
   color: var(--text-primary);
+}
+
+.scope-reset-x {
+  margin-left: 8px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--accent-border);
+  background: var(--accent-soft);
+  color: var(--accent-hover);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.scope-reset-x:hover {
+  background: #dbeafe;
 }
 
 .health-pill {

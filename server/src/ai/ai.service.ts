@@ -16,6 +16,14 @@ interface ChatCompletionStreamChunk {
   }>;
 }
 
+interface ChatCompletionResponse {
+  choices?: Array<{
+    message?: {
+      content?: string | null;
+    };
+  }>;
+}
+
 export interface ChatMessage {
   role: 'system' | 'user' | 'assistant';
   content: string;
@@ -31,6 +39,7 @@ export interface StreamChatOptions {
 const EMBEDDING_BATCH_SIZE = 16;
 const EMBEDDING_TIMEOUT_MS = 30_000;
 const CHAT_STREAM_TIMEOUT_MS = 120_000;
+const REWRITE_TIMEOUT_MS = 15_000;
 
 @Injectable()
 export class AiService {
@@ -91,6 +100,44 @@ export class AiService {
     }
     const [vector] = await this.embedTexts([trimmed]);
     return vector;
+  }
+
+  /**
+   * 轻量非流式短文本补全（用于多轮对话的 Query Rewrite 查询改写）
+   */
+  async completeShortText(
+    messages: ChatMessage[],
+    signal?: AbortSignal,
+    maxTokens = 96,
+  ): Promise<string> {
+    const timeoutSignal = AbortSignal.timeout(REWRITE_TIMEOUT_MS);
+    const combinedSignal = signal
+      ? AbortSignal.any([signal, timeoutSignal])
+      : timeoutSignal;
+
+    const res = await fetch(`${this.chatBaseUrl}/chat/completions`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${this.chatApiKey}`,
+      },
+      body: JSON.stringify({
+        model: this.chatModel,
+        messages,
+        stream: false,
+        temperature: 0,
+        max_tokens: maxTokens,
+      }),
+      signal: combinedSignal,
+    });
+
+    if (!res.ok) {
+      const text = await res.text();
+      throw new Error(`短文本补全失败 (${res.status}): ${text.slice(0, 200)}`);
+    }
+
+    const json = (await res.json()) as ChatCompletionResponse;
+    return json.choices?.[0]?.message?.content?.trim() || '';
   }
 
   /**

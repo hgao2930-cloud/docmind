@@ -32,6 +32,8 @@ export interface PreparedChatContext {
   question: string;
   existingConversation: ConversationRecord | null;
   documentId: string | null;
+  documentTitle: string | null;
+  scopeExplicitlyChanged: boolean;
 }
 
 @Injectable()
@@ -99,6 +101,7 @@ export class ChatService {
     }
 
     let documentId: string | null;
+    let documentTitle: string | null = null;
     if (body.documentId !== undefined) {
       if (body.documentId === null) {
         documentId = null;
@@ -106,25 +109,40 @@ export class ChatService {
         typeof body.documentId === 'string' &&
         UUID_PATTERN.test(body.documentId)
       ) {
-        const docCheck = await this.pool.query<{ id: string }>(
-          'SELECT id FROM documents WHERE id = $1',
+        const docCheck = await this.pool.query<{ id: string; title: string }>(
+          'SELECT id, title FROM documents WHERE id = $1',
           [body.documentId],
         );
         if (docCheck.rows.length === 0) {
           throw new NotFoundException('指定的文档不存在');
         }
         documentId = body.documentId;
+        documentTitle = docCheck.rows[0].title;
       } else {
         throw new BadRequestException('documentId 必须为合法的 UUID 或 null');
       }
     } else {
       documentId = existingConversation?.documentId ?? null;
+      if (documentId) {
+        const docCheck = await this.pool.query<{ title: string }>(
+          'SELECT title FROM documents WHERE id = $1',
+          [documentId],
+        );
+        documentTitle = docCheck.rows[0]?.title ?? null;
+      }
     }
+
+    const scopeExplicitlyChanged =
+      body.documentId !== undefined &&
+      existingConversation !== null &&
+      existingConversation.documentId !== documentId;
 
     return {
       question,
       existingConversation,
       documentId,
+      documentTitle,
+      scopeExplicitlyChanged,
     };
   }
 
@@ -139,6 +157,13 @@ export class ChatService {
         title: ctx.question.slice(0, 30),
         documentId: ctx.documentId,
       }));
+
+    if (ctx.scopeExplicitlyChanged) {
+      await this.pool.query(
+        'UPDATE conversations SET document_id = $2, updated_at = NOW() WHERE id = $1',
+        [conversation.id, ctx.documentId],
+      );
+    }
 
     emit('conversation', { conversationId: conversation.id });
 
@@ -182,7 +207,20 @@ export class ChatService {
       }
     }
 
-    const queryVector = await this.aiService.embedQuery(ctx.question);
+    // 多轮追问时执行 Query Rewrite，补全省略主语/代词（如“它有啥缺点？”）提升 pgvector 召回率
+    const retrievalQuery =
+      priorMessages.length > 0
+        ? await this.rewriteQuestionForRetrieval(
+            ctx.question,
+            priorMessages,
+            signal,
+          )
+        : ctx.question;
+    if (signal.aborted) {
+      return;
+    }
+
+    const queryVector = await this.aiService.embedQuery(retrievalQuery);
     if (signal.aborted) {
       return;
     }
@@ -196,12 +234,15 @@ export class ChatService {
     }
 
     if (matchedChunks.length === 0) {
+      const noHitMessage = ctx.documentTitle
+        ? `当前仅在单篇文档《${ctx.documentTitle}》中检索，未找到与该问题足够相关的内容。建议在顶部切回「全部就绪文档」后再试。`
+        : NO_HIT_REPLY;
       emit('sources', []);
-      emit('delta', { text: NO_HIT_REPLY });
+      emit('delta', { text: noHitMessage });
       const saved = await this.conversationsService.addMessage({
         conversationId: conversation.id,
         role: 'assistant',
-        content: NO_HIT_REPLY,
+        content: noHitMessage,
         sources: [],
       });
       emit('done', { messageId: saved.id, cached: false });
@@ -264,6 +305,54 @@ export class ChatService {
     }
 
     emit('done', { messageId: saved.id, cached: false });
+  }
+
+  private async rewriteQuestionForRetrieval(
+    question: string,
+    priorMessages: MessageRecord[],
+    signal: AbortSignal,
+  ): Promise<string> {
+    const recentHistory = priorMessages
+      .slice(-4)
+      .map(
+        (m) =>
+          `${m.role === 'user' ? '用户' : '助手'}：${m.content.slice(0, 220)}`,
+      )
+      .join('\n');
+
+    try {
+      const rewritten = await this.aiService.completeShortText(
+        [
+          {
+            role: 'system',
+            content:
+              '你是检索查询改写器。根据对话历史，把用户的最新追问改写成一句独立、完整、适合向量检索的中文问题（补全省略的主语或代词）。如果最新问题本身已经完全独立清晰，直接原样输出。只输出改写后的问题本身，不要任何解释或前缀。',
+          },
+          {
+            role: 'user',
+            content: `【最近对话历史】\n${recentHistory}\n\n【最新追问】\n${question}`,
+          },
+        ],
+        signal,
+        96,
+      );
+
+      if (rewritten && rewritten.length <= 300) {
+        if (rewritten !== question) {
+          this.logger.log(`多轮检索改写: "${question}" → "${rewritten}"`);
+        }
+        return rewritten;
+      }
+    } catch (err) {
+      if (signal.aborted) {
+        return question;
+      }
+      this.logger.warn(
+        `Query Rewrite 失败，回退使用原始提问: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+
+    return question;
   }
 
   async retrieveChunks(
