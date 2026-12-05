@@ -53,7 +53,7 @@ export class AiService {
     this.chatApiKey = llmApiKey;
     this.chatModel =
       this.config.get<string>('CHAT_MODEL')?.trim() ||
-      'Qwen/Qwen2.5-7B-Instruct';
+      'deepseek-ai/DeepSeek-V3';
 
     // 优先读 EMBEDDING_*，没配则回退到 LLM_*，支持 Chat 与 Embedding 分平台配置
     const rawEmbeddingBase =
