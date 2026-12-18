@@ -1,0 +1,36 @@
+server:
+  port: ${PORT:3001}
+  servlet:
+    # 等价于原 NestJS 的 app.setGlobalPrefix('api')，以后 Controller 写 /health 实际路径就是 /api/health
+    context-path: /api
+
+spring:
+  application:
+    name: server-java
+
+  # PostgreSQL + HikariCP 连接池（默认账号密码与根目录 docker-compose.yml 一致）
+  datasource:
+    url: jdbc:postgresql://${POSTGRES_HOST:localhost}:${POSTGRES_PORT:5432}/${POSTGRES_DB:docmind}
+    username: ${POSTGRES_USER:docmind}
+    password: ${POSTGRES_PASSWORD:docmind_dev_pass}
+    hikari:
+      maximum-pool-size: 10
+      connection-timeout: 5000
+
+  # Redis（Spring Boot 3 固定写法：spring.data.redis）
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      timeout: 3s
+
+  # 文件上传限制（略高于 10MB 业务上限，方便业务层返回友好的中文提示，与原 NestJS 保持一致）
+  servlet:
+    multipart:
+      max-file-size: 12MB
+      max-request-size: 12MB
+
+mybatis-plus:
+  configuration:
+    # 自动把数据库下划线字段（如 chunk_count、created_at）映射成 Java 驼峰属性（chunkCount、createdAt）
+    map-underscore-to-camel-case: true
